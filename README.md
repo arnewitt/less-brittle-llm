@@ -1,4 +1,26 @@
-Note: I used the gemini cli tool to create this project and in order to learn more about working with coding agents
+Note: I used the gemini cli tool to create this project and in order to learn more about working with coding agents:
+
+│  Interaction Summary                                                                                           │
+│  Session ID:                 2434206a-d15e-48b8-87ea-d1698e0cfb87                                              │
+│  Tool Calls:                 68 ( ✓ 64 x 4 )                                                                   │
+│  Success Rate:               94.1%                                                                             │
+│  User Agreement:             95.6% (68 reviewed)                                                               │
+│  Code Changes:               +674 -16                                                                          │
+│                                                                                                                │
+│  Performance                                                                                                   │
+│  Wall Time:                  1h 3m 47s                                                                         │
+│  Agent Active:               35m 30s                                                                           │
+│    » API Time:               12m 32s (35.3%)                                                                   │
+│    » Tool Time:              22m 58s (64.7%)                                                                   │
+│                                                                                                                │
+│                                                                                                                │
+│  Model Usage                  Reqs   Input Tokens  Output Tokens                                               │
+│  ───────────────────────────────────────────────────────────────                                               │
+│  gemini-2.5-flash-lite          19        226.098          2.691                                               │
+│  gemini-2.5-pro                 31        441.196          8.089                                               │
+│  gemini-2.5-flash               51      1.491.902         15.308
+
+Savings Highlight: 1.609.261 (74.5%) of input tokens were served from the cache, reducing costs.
 
 # Less-Brittle-LLM: A Resilient LLM Request Wrapper
 
