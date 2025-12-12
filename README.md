@@ -1,3 +1,5 @@
+Note: I used the gemini cli tool to create this project and in order to learn more about working with coding agents
+
 # Less-Brittle-LLM: A Resilient LLM Request Wrapper
 
 ## 1. Overview
