@@ -1,78 +1,84 @@
-from fastapi import FastAPI
-from src.models.openai import ChatCompletionRequest, ChatCompletionResponse, ChatCompletionResponseChoice, ChatMessage, ChatCompletionResponseUsage
-from src.services.llm_client import llm_client
-from src.core.selection import majority_vote
-import time
-import uuid
+import logging
+from typing import Optional
+
+from fastapi import Depends, FastAPI, HTTPException
+
+from src.config import settings
+from src.core.selection import embedding_similarity, majority_vote
+from src.models.openai import (
+    ChatCompletionRequest,
+    ChatCompletionResponse,
+    ChatCompletionResponseUsage,
+    ModelList,
+)
+from src.services.llm_client import LLMClient, get_llm_client
+
+logging.basicConfig(level=logging.INFO)
 
 app = FastAPI(
     title="Less-Brittle-LLM",
-    description="A resilient wrapper for OpenAI-compatible LLMs.",
+    description="A wrapper for OpenAI-compatible LLMs aimed at making responses more robust.",
     version="0.1.0",
 )
 
+
 @app.get("/")
 def read_root():
-    """Returns a welcome message."""
     return {"message": "Welcome to Less-Brittle-LLM!"}
 
-@app.post("/v1/chat/completions", response_model=ChatCompletionResponse)
-async def create_chat_completion(request: ChatCompletionRequest):
-    """
-    Handles incoming chat completion requests,
-    forwards them to the LLM, and returns a selected response.
-    """
-    responses: List[ChatCompletionResponse] = await llm_client.chat_completion(request)
+
+@app.get("/v1/models", response_model=ModelList)
+async def list_models(llm_client: LLMClient = Depends(get_llm_client)):
+    return await llm_client.list_models()
+
+
+@app.post(
+    "/v1/chat/completions",
+    response_model=ChatCompletionResponse,
+    response_model_exclude_none=True,
+)
+async def create_chat_completion(
+    request: ChatCompletionRequest,
+    llm_client: LLMClient = Depends(get_llm_client),
+):
+    if request.stream:
+        raise HTTPException(status_code=501, detail="Streaming is not supported.")
+
+    responses: list[ChatCompletionResponse] = await llm_client.chat_completion(request)
 
     if not responses:
-        # If no responses were received, return a default error response
-        return ChatCompletionResponse(
-            id=f"chatcmpl-{uuid.uuid4()}",
-            object="chat.completion",
-            created=int(time.time()),
-            model=request.model,
-            choices=[
-                ChatCompletionResponseChoice(
-                    index=0,
-                    message=ChatMessage(role="assistant", content="Error: No valid responses from LLM."),
-                    finish_reason="length" # Using 'length' as a generic error reason
-                )
-            ],
-            usage=ChatCompletionResponseUsage(
-                prompt_tokens=0,
-                completion_tokens=0,
-                total_tokens=0
-            )
+        raise HTTPException(
+            status_code=502, detail="No valid responses received from upstream LLM."
         )
 
-    # Select the response based on the algorithm
-    selected_response: Optional[ChatCompletionResponse] = None
     if request.algo == "majority_vote":
-        selected_response = majority_vote(responses)
+        selected_response: Optional[ChatCompletionResponse] = majority_vote(responses)
+    elif request.algo == "embedding_similarity":
+        valid_responses = [
+            r for r in responses if r.choices and r.choices[0].message.content
+        ]
+        if not valid_responses:
+            valid_responses = responses
+        texts = [r.choices[0].message.content for r in valid_responses]
+        embeddings = await llm_client.get_embeddings(
+            texts, settings.openai_embedding_model
+        )
+        selected_response = embedding_similarity(valid_responses, embeddings)
     else:
-        # Fallback if algo is not recognized (should not happen with Literal type)
-        # For now, just pick the first response if algo is invalid
         selected_response = responses[0]
 
     if selected_response is None:
-        # This could happen if majority_vote returns None (e.g., no content in choices)
-        return ChatCompletionResponse(
-            id=f"chatcmpl-{uuid.uuid4()}",
-            object="chat.completion",
-            created=int(time.time()),
-            model=request.model,
-            choices=[
-                ChatCompletionResponseChoice(
-                    index=0,
-                    message=ChatMessage(role="assistant", content="Error: Could not select a valid response."),
-                    finish_reason="length"
-                )
-            ],
-            usage=ChatCompletionResponseUsage(
-                prompt_tokens=0,
-                completion_tokens=0,
-                total_tokens=0
-            )
+        raise HTTPException(
+            status_code=502,
+            detail="Could not select a valid response from upstream LLM.",
         )
 
-    return selected_response
+    total_usage = ChatCompletionResponseUsage(
+        prompt_tokens=sum(r.usage.prompt_tokens for r in responses),
+        completion_tokens=sum(r.usage.completion_tokens for r in responses),
+        total_tokens=sum(r.usage.total_tokens for r in responses),
+    )
+    update: dict = {"usage": total_usage}
+    if request.debug_mode:
+        update["debug_responses"] = responses
+    return selected_response.model_copy(update=update)

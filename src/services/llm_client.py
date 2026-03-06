@@ -1,10 +1,13 @@
 import asyncio
-from typing import List, Optional, Tuple
+import logging
+from functools import lru_cache
+from typing import Optional
 
 import httpx
 
-from src.config import settings
-from src.models.openai import ChatCompletionRequest, ChatCompletionResponse
+from src.models.openai import ChatCompletionRequest, ChatCompletionResponse, ModelList
+
+logger = logging.getLogger(__name__)
 
 
 class LLMClient:
@@ -17,63 +20,86 @@ class LLMClient:
         }
 
     async def _send_request(
-        self, client: httpx.AsyncClient, request_payload: dict
-    ) -> Tuple[Optional[ChatCompletionResponse], Optional[str]]:
+        self, client: httpx.AsyncClient, request_payload: dict, index: int
+    ) -> tuple[Optional[ChatCompletionResponse], Optional[str]]:
+        logger.info("→ Sending request %d to %s/chat/completions", index, self.base_url)
         try:
             response = await client.post(
                 f"{self.base_url}/chat/completions",
                 json=request_payload,
                 headers=self.headers,
-                timeout=60.0,  # Timeout after 60 seconds
+                timeout=60.0,
             )
-            response.raise_for_status()  # Raise an exception for bad status codes
-            return ChatCompletionResponse.model_validate(response.json()), None
+            response.raise_for_status()
+            result = ChatCompletionResponse.model_validate(response.json())
+            logger.info("← Request %d succeeded", index)
+            return result, None
         except httpx.HTTPStatusError as e:
-            return (
-                None,
-                f"HTTP error occurred: {e.response.status_code} - {e.response.text}",
-            )
+            error = f"HTTP error: {e.response.status_code} - {e.response.text}"
+            logger.warning("← Request %d failed: %s", index, error)
+            return None, error
         except httpx.RequestError as e:
-            return None, f"An error occurred while requesting {e.request.url!r}: {e}"
+            error = f"Request error for {e.request.url!r}: {e}"
+            logger.warning("← Request %d failed: %s", index, error)
+            return None, error
         except Exception as e:
-            return None, f"An unexpected error occurred: {e}"
+            error = f"Unexpected error: {e}"
+            logger.warning("← Request %d failed: %s", index, error)
+            return None, error
 
     async def chat_completion(
         self, request: ChatCompletionRequest
-    ) -> List[ChatCompletionResponse]:
-        original_request_payload = request.model_dump(exclude_unset=True)
-        # Remove custom parameters before sending to LLM
-        original_request_payload.pop("n_requests", None)
-        original_request_payload.pop("algo", None)
+    ) -> list[ChatCompletionResponse]:
+        payload = request.model_dump(exclude_unset=True, exclude_none=True)
+        payload.pop("n_requests", None)
+        payload.pop("algo", None)
+        payload.pop("debug_mode", None)
+        # Force n=1 — response selection is handled by n_requests + algo
+        payload["n"] = 1
 
-        n_requests = request.n_requests if request.n_requests is not None else 1
-
-        successful_responses: List[ChatCompletionResponse] = []
+        n_requests = request.n_requests or 1
+        logger.info(
+            "Dispatching %d request(s) [model=%s, algo=%s]", n_requests, request.model, request.algo
+        )
 
         async with httpx.AsyncClient() as client:
-            tasks = [
-                self._send_request(client, original_request_payload)
-                for _ in range(n_requests)
-            ]
-            results = await asyncio.gather(
-                *tasks, return_exceptions=False
-            )  # return_exceptions=False to handle exceptions within _send_request
+            tasks = [self._send_request(client, payload, i + 1) for i in range(n_requests)]
+            results = await asyncio.gather(*tasks)
 
-            for response, error in results:
-                if response:
-                    print("success")
-                    successful_responses.append(response)
-                else:
-                    # Log the error, or handle it as appropriate.
-                    # For now, we'll just skip failed requests.
-                    print(
-                        f"LLM request failed: {error}"
-                    )  # TODO: Replace with proper logging
+        successful: list[ChatCompletionResponse] = []
+        for response, error in results:
+            if response is not None:
+                successful.append(response)
 
-        return successful_responses
+        logger.info("%d/%d request(s) succeeded", len(successful), n_requests)
+        return successful
+
+    async def get_embeddings(self, texts: list[str], model: str) -> list[list[float]]:
+        async with httpx.AsyncClient() as client:
+            response = await client.post(
+                f"{self.base_url}/embeddings",
+                json={"input": texts, "model": model},
+                headers=self.headers,
+                timeout=30.0,
+            )
+            response.raise_for_status()
+            data = response.json()["data"]
+            data.sort(key=lambda x: x["index"])
+            return [item["embedding"] for item in data]
+
+    async def list_models(self) -> ModelList:
+        async with httpx.AsyncClient() as client:
+            response = await client.get(
+                f"{self.base_url}/models",
+                headers=self.headers,
+                timeout=10.0,
+            )
+            response.raise_for_status()
+            return ModelList.model_validate(response.json())
 
 
-# Instantiate the client to be used globally or passed via dependency injection
-llm_client = LLMClient(
-    api_key=settings.openai_api_key, base_url=settings.openai_api_base_url
-)
+@lru_cache(maxsize=1)
+def get_llm_client() -> LLMClient:
+    from src.config import settings
+
+    return LLMClient(api_key=settings.openai_api_key, base_url=settings.openai_api_base_url)

@@ -1,0 +1,39 @@
+info:
+  name: chat completions (embedding_similarity)
+  type: http
+  seq: 3
+
+http:
+  method: POST
+  url: http://0.0.0.0:8000/v1/chat/completions
+  body:
+    type: json
+    data: |-
+      {
+        "model": "gpt-5-mini",
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a helpful assistant"
+          },
+          {
+            "role": "user",
+            "content": "Explain what a REST API is in one sentence."
+          }
+        ],
+        "temperature": 1,
+        "top_p": 1,
+        "stream": false,
+        "max_completion_tokens": 1000,
+        "presence_penalty": 0,
+        "frequency_penalty": 0,
+        "n_requests": 3,
+        "algo": "embedding_similarity"
+      }
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5

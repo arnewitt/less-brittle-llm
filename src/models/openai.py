@@ -17,7 +17,7 @@ class ChatCompletionRequest(BaseModel):
     n: Optional[int] = Field(default=1, ge=1)
     stream: Optional[bool] = False
     stop: Optional[List[str]] = None
-    max_completion_tokens: Optional[int] = None
+    max_completion_tokens: Optional[int] = Field(default=None, ge=1)
     presence_penalty: Optional[float] = Field(default=0.0, ge=-2.0, le=2.0)
     frequency_penalty: Optional[float] = Field(default=0.0, ge=-2.0, le=2.0)
     logit_bias: Optional[Dict[str, float]] = None
@@ -29,10 +29,26 @@ class ChatCompletionRequest(BaseModel):
         ge=1,
         description="Number of times to send the request to the underlying LLM.",
     )
-    algo: Literal["majority_vote"] = Field(
+    algo: Literal["majority_vote", "embedding_similarity"] = Field(
         default="majority_vote",
         description="Algorithm to use for selecting the final response.",
     )
+    debug_mode: bool = Field(
+        default=False,
+        description="If true, attach all raw upstream responses in debug_responses.",
+    )
+
+
+class Model(BaseModel):
+    id: str
+    object: Literal["model"]
+    created: int
+    owned_by: str
+
+
+class ModelList(BaseModel):
+    object: Literal["list"]
+    data: List[Model]
 
 
 class ChatCompletionResponseChoice(BaseModel):
@@ -54,3 +70,7 @@ class ChatCompletionResponse(BaseModel):
     model: str
     choices: List[ChatCompletionResponseChoice]
     usage: ChatCompletionResponseUsage
+    debug_responses: Optional[List["ChatCompletionResponse"]] = None
+
+
+ChatCompletionResponse.model_rebuild()

@@ -1,234 +1,139 @@
-**Note:** I used the Gemini CLI tool to create this project as a way to learn more about working with coding agents.
+# Less-Brittle-LLM
 
-## Interaction Summary
+A middleware service that makes LLM responses more consistent by sending the same request multiple times in parallel and returning the best answer. Drop-in compatible with any OpenAI-compatible endpoint.
 
-- **Session ID:** `2434206a-d15e-48b8-87ea-d1698e0cfb87`
-- **Tool Calls:** 68 (✓ 64 × 4)
-- **Success Rate:** 94.1%
-- **User Agreement:** 95.6% (68 reviewed)
-- **Code Changes:** +674 / −16
+Best suited for tasks with a small, stable answer space: classification, yes/no questions, structured extraction.
 
-## Performance
+---
 
-- **Wall Time:** 1h 3m 47s  
-- **Agent Active:** 35m 30s  
-  - **API Time:** 12m 32s (35.3%)  
-  - **Tool Time:** 22m 58s (64.7%)
+## How it works
 
-## Model Usage
+LLMs are non-deterministic — the same prompt can return different answers on different runs. Less-Brittle-LLM addresses this by:
 
-| Model                | Requests | Input Tokens | Output Tokens |
-|----------------------|----------|--------------|---------------|
-| gemini-2.5-flash-lite| 19       | 226,098      | 2,691         |
-| gemini-2.5-pro       | 31       | 441,196      | 8,089         |
-| gemini-2.5-flash     | 51       | 1,491,902    | 15,308        |
+1. Receiving a standard OpenAI `/v1/chat/completions` request
+2. Forwarding it to the upstream LLM `n_requests` times concurrently
+3. Selecting the best response using a configurable `algo`
+4. Returning a single standard OpenAI response to the caller
 
-Savings Highlight: 1.609.261 (74.5%) of input tokens were served from the cache, reducing costs.
+> **Cost note:** The `usage` field reflects the **total** tokens consumed across all requests. With `n_requests: 5` you pay approximately 5× the normal cost.
 
-# Less-Brittle-LLM: A Resilient LLM Request Wrapper
+---
 
-## 1. Overview
+## Custom parameters
 
-This project provides a web service that acts as a resilient wrapper around any OpenAI-compatible Large Language Model (LLM) endpoint.
+These fields are accepted alongside all standard OpenAI parameters and stripped before forwarding to the upstream LLM:
 
-The core problem this service addresses is the inherent non-determinism of many LLM responses. For tasks requiring high consistency and predictability, this wrapper can significantly improve reliability. It achieves this by sending the same user-provided request multiple times to the underlying LLM and then selecting the best response based on a configurable algorithm.
+| Parameter    | Type    | Values                                  | Default         | Description                                                         |
+|--------------|---------|-----------------------------------------|-----------------|---------------------------------------------------------------------|
+| `n_requests` | integer | `≥ 1`                                   | `1`             | How many times to call the upstream LLM                             |
+| `algo`       | string  | `majority_vote`, `embedding_similarity` | `majority_vote` | Algorithm used to pick the final response                           |
+| `debug_mode`    | boolean | `true`, `false`                         | `false`         | Attach all raw upstream responses in `debug_responses` for debugging |
 
-The service introduces two custom parameters to the standard API request:
+### Selection algorithms
 
-- `n_requests`: Specifies how many times the request should be sent to the LLM.
-- `algo`: Defines the algorithm used to select the final response from the set of generated responses.
+**`majority_vote`**
+Returns the most frequent response (case- and whitespace-insensitive). On a tie, the first occurrence wins. Works best when answers are short and consistent. For open-ended or creative prompts there will rarely be a majority, making `n_requests > 1` wasteful.
 
-This process is entirely transparent to the end-user, who receives a single, standard API response.
+**`embedding_similarity`**
+Embeds all responses using the configured embedding model, computes the centroid of the resulting vectors, and returns the response closest to the centroid by dot product. Semantically robust — works even when responses are phrased differently but mean the same thing. Requires one extra call to `/v1/embeddings` per request. Configure the model via `OPENAI_EMBEDDING_MODEL` in `.env` (default: `text-embedding-3-small`).
 
-## 2. Features
+---
 
-- **OpenAI API Compatible:** Exposes a `/v1/chat/completions` endpoint that accepts standard request bodies.
-- **Request Multiplication:** Forwards the same request `n_requests` times to the target LLM.
-- **Response Selection:** Implements algorithms to choose the final response.
-- **Initial Algorithm:** Starts with a `majority_vote` algorithm, which returns the most frequent response.
+## Limitations
 
-## 3. API Specification
+- **Not a transparent proxy.** Parameters not explicitly modelled (`tools`, `tool_choice`, `response_format`, `seed`, `logprobs`, etc.) are silently dropped. Tool calling does not work.
+- **Streaming is not supported.** Requests with `stream: true` are rejected with a `501`. The service must wait for all upstream responses before it can select one.
+- **`n > 1` is ignored.** The standard `n` parameter is always overridden to `1`; use `n_requests` instead.
 
-### Endpoint
+---
 
-- **URL:** `/v1/chat/completions`
-- **Method:** `POST`
+## Setup
 
-### Request Body
-
-The request body accepts all standard OpenAI `chat/completions` parameters (like `model`, `messages`, `temperature`, etc.), plus the following custom parameters:
-
-| Parameter      | Type    | Description                                                                                             | Default           |
-| -------------- | ------- | ------------------------------------------------------------------------------------------------------- | ----------------- |
-| `n_requests`   | integer | The number of times to send the request to the underlying LLM.                                          | `1`               |
-| `algo`         | string  | The algorithm to use for selecting the final response. Currently, only `majority_vote` is supported.    | `majority_vote`   |
-
-### Example Request
+Create a `.env` file in the project root:
 
 ```bash
-curl -X POST http://localhost:8000/v1/chat/completions \
--H "Content-Type: application/json" \
--d '{'
-  "model": "gpt-4",
-  "messages": [
-    {
-      "role": "system",
-      "content": "You are a helpful assistant."
-    },
-    {
-      "role": "user",
-      "content": "What is the capital of France?"
-    }
-  ],
-  "temperature": 0.7,
-  "n_requests": 5,
-  "algo": "majority_vote"
-}'
+OPENAI_API_KEY=your_key_here
+OPENAI_API_BASE_URL=https://api.openai.com/v1
 ```
 
-### How to Run
+`OPENAI_API_BASE_URL` can point to any OpenAI-compatible endpoint.
 
-#### 1. Environment Setup
+---
 
-Create a `.env` file in the project root with the following variables:
+## Running
 
+**Docker (recommended):**
+```bash
+docker compose up --build
 ```
-OPENAI_API_KEY="your_openai_api_key_here"
-OPENAI_API_BASE_URL="https://api.openai.com/v1" # Or your custom LLM endpoint
-```
 
-Replace `"your_openai_api_key_here"` with your actual OpenAI API key or the API key for your compatible LLM. Adjust `OPENAI_API_BASE_URL` if you are using a custom LLM endpoint.
-
-#### 2. Install Dependencies
-
-Ensure you have `uv` installed. Then, install the project dependencies:
-
+**Local:**
 ```bash
 uv pip install -e ".[dev]"
-```
-
-#### 3. Run the Application
-
-Start the FastAPI application using `uvicorn`:
-
-```bash
 uv run uvicorn src.main:app --host 0.0.0.0 --port 8000
 ```
 
-The application will be accessible at `http://localhost:8000`.
+---
 
-#### 4. Run Tests
+## Examples
 
-To run the unit tests:
-
-```bash
-PYTHONPATH=$PYTHONPATH:$(pwd) uv run pytest
-```
-
-#### 5. API Usage
-
-You can interact with the API using `curl` or any HTTP client.
+### Majority vote
 
 ```bash
 curl -X POST http://localhost:8000/v1/chat/completions \
--H "Content-Type: application/json" \
--d '{'
-  "model": "gpt-4",
-  "messages": [
-    {
-      "role": "system",
-      "content": "You are a helpful assistant."
-    },
-    {
-      "role": "user",
-      "content": "What is the capital of France?"
-    }
-  ],
-  "temperature": 0.7,
-  "n_requests": 5,
-  "algo": "majority_vote"
-}'
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gpt-5-mini",
+    "messages": [
+      {"role": "system", "content": "You are a helpful assistant"},
+      {"role": "user", "content": "What is the capital of France? Answer with one word only."}
+    ],
+    "n_requests": 5,
+    "algo": "majority_vote"
+  }'
 ```
 
-### Response Body
+### Embedding similarity
 
-The response body will be identical to a standard OpenAI API response, containing the single chosen response.
-
-```json
-{
-  "id": "chatcmpl-விட்டது",
-  "object": "chat.completion",
-  "created": 1677652288,
-  "model": "gpt-4",
-  "choices": [
-    {
-      "index": 0,
-      "message": {
-        "role": "assistant",
-        "content": "The capital of France is Paris."
-      },
-      "finish_reason": "stop"
-    }
-  ],
-  "usage": {
-    "prompt_tokens": 30,
-    "completion_tokens": 8,
-    "total_tokens": 38
-  }
-}
-```
-*(Note: The `usage` object will likely reflect the usage of a single successful completion, though this can be configured during implementation.)*
-
-## 4. Implementation Recommendation
-
-### Technology Stack
-
--   **Language:** **Python 3.13.3+**
-- **Framework:** **FastAPI**
-- **Key Libraries:**
-    -   `uvicorn`: For serving the FastAPI application.
-    -   `pydantic`: For data validation and settings management (built into FastAPI).
-    -   `httpx`: As an asynchronous HTTP client to efficiently send concurrent requests to the LLM endpoint.
-
-### Why this stack?
-
-- **Performance:** FastAPI is one of the fastest Python web frameworks available, and its asynchronous nature is perfect for handling concurrent I/O-bound tasks like making multiple API calls.
-- **Developer Experience:** FastAPI provides automatic interactive API documentation (Swagger UI), which is invaluable for testing and sharing. Its Pydantic integration makes data validation robust and simple.
-- **Ecosystem:** Python has a mature ecosystem for AI and data science, making it easy to integrate other tools or libraries in the future.
-
-### Proposed Project Structure
-
-```
-.
-├── .gitignore
-├── .python-version
-├── Dockerfile
-├── LICENSE
-├── README.md
-├── pyproject.toml
-└── src/
-    ├── __init__.py
-    ├── main.py             # FastAPI application and endpoint definitions
-    ├── core/
-    │   ├── __init__.py
-    │   └── selection.py    # Logic for response selection algorithms (e.g., majority_vote)
-    ├── models/
-    │   ├── __init__.py
-    │   └── openai.py       # Pydantic models for OpenAI request/response objects
-    └── services/
-        ├── __init__.py
-        └── llm_client.py     # Client for making concurrent requests to the LLM
+```bash
+curl -X POST http://localhost:8000/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gpt-5-mini",
+    "messages": [
+      {"role": "system", "content": "You are a helpful assistant"},
+      {"role": "user", "content": "Explain what a REST API is in one sentence."}
+    ],
+    "n_requests": 5,
+    "algo": "embedding_similarity"
+  }'
 ```
 
-## 5. Implementation Status
+### Debug mode (inspect all upstream responses)
 
-The project structure outlined above has been created. The development plan, outlining the concrete implementation steps, can be found in [TODO.md](TODO.md).
+```bash
+curl -X POST http://localhost:8000/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gpt-5-mini",
+    "messages": [
+      {"role": "system", "content": "You are a helpful assistant"},
+      {"role": "user", "content": "What is the capital of France? Answer with one word only."}
+    ],
+    "n_requests": 3,
+    "algo": "majority_vote",
+    "debug_mode": true
+  }'
+```
 
-## 6. Future Work
+The response will include a `debug_responses` array containing all raw upstream responses, so you can see what was discarded by the selection algorithm.
 
-- **Additional Selection Algorithms:**
-    -   `longest_response` / `shortest_response`: Select based on content length.
-    -   `embedding_similarity`: Convert responses to vector embeddings and find the response closest to the centroid of the cluster, filtering outliers.
-- **Streaming Support:** Implement support for streaming responses back to the client.
-- **Caching:** Introduce a caching layer to store results for identical requests, reducing redundant LLM calls.
-- **Configuration:** Allow the target LLM endpoint and API key to be configured via environment variables.
+---
+
+## Development
+
+```bash
+uv run pytest                       # run tests (with coverage: add --cov=src)
+uv run ruff check src tests         # lint
+uv run ruff check --fix src tests   # lint + auto-fix
+```
